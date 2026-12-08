@@ -18,12 +18,14 @@ export async function openDevDb(): Promise<Driver> {
   const SQL = await initSqlJs({ locateFile: () => wasmUrl });
   const database = new SQL.Database(load());
   let inTransaction = false;
+  // The last foreign_keys setting asked for; migrations turn it off a while.
+  let foreignKeys = "ON";
 
   const save = () => {
     if (inTransaction) return;
     const bytes = database.export();
     // export() reopens the database, which resets connection settings.
-    database.exec("PRAGMA foreign_keys = ON;");
+    database.exec(`PRAGMA foreign_keys = ${foreignKeys};`);
     let text = "";
     for (let i = 0; i < bytes.length; i += 0x8000)
       text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -51,6 +53,7 @@ export async function openDevDb(): Promise<Driver> {
     },
     exec: async (sql) => {
       database.exec(sql);
+      foreignKeys = /PRAGMA foreign_keys\s*=\s*(ON|OFF)/i.exec(sql)?.[1].toUpperCase() ?? foreignKeys;
       save();
     },
     begin: async () => {

@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma } from "../prisma";
 import { deleteImage } from "../cloudinary";
+import { fileGroupNames, personMatchKey } from "./format";
 import type { BackupData, ImportMode, ImportResult } from "./format";
 
 export type { ImportMode, ImportResult };
@@ -84,10 +85,11 @@ export async function exportRows(userId: number): Promise<BackupData> {
   };
 }
 
-// Writes the backup's rows in one transaction. Persons and groups are
-// matched by name ignoring case, so merging a backup into the account it
-// came from adds nothing twice; an entry counts as the same when it has the
-// same time and persons. "replace" empties the account first.
+// Writes the backup's rows in one transaction. Groups are matched by name
+// and persons by name and groups (personMatchKey), all ignoring case, so
+// merging a backup into the account it came from adds nothing twice; an
+// entry counts as the same when it has the same time and persons. "replace"
+// empties the account first.
 export async function importRows(
   userId: number,
   data: BackupData,
@@ -111,11 +113,9 @@ export async function importRows(
 
       const photos: ImportResult["photos"] = [];
 
-      // Persons and groups: file id → database id, creating what's missing.
-      const resolveNamed = async (kind: "person" | "group") => {
-        const rows = kind === "person" ? data.persons : data.groups;
-        const delegate = (kind === "person" ? tx.person : tx.group) as typeof tx.person;
-        const existing = await delegate.findMany({
+      // Groups: file id → database id, by name, creating what's missing.
+      const resolveGroups = async () => {
+        const existing = await tx.group.findMany({
           where: { userId },
           select: { id: true, name: true, photoUrl: true },
         });
@@ -123,12 +123,12 @@ export async function importRows(
           existing.map((r) => [r.name.toLowerCase(), { id: r.id, hasPhoto: !!r.photoUrl }]),
         );
 
-        const fresh = new Map<string, (typeof rows)[number]>();
-        for (const r of rows) {
+        const fresh = new Map<string, (typeof data.groups)[number]>();
+        for (const r of data.groups) {
           const key = r.name.toLowerCase();
           if (!byName.has(key) && !fresh.has(key)) fresh.set(key, r);
         }
-        const created = await delegate.createManyAndReturn({
+        const created = await tx.group.createManyAndReturn({
           data: [...fresh.values()].map((r) => ({
             userId,
             name: r.name,
@@ -141,20 +141,79 @@ export async function importRows(
 
         const ids = new Map<number, number>();
         const wantsPhoto = new Set<number>();
-        for (const r of rows) {
+        for (const r of data.groups) {
           const match = byName.get(r.name.toLowerCase())!;
           ids.set(r.id, match.id);
           // Only fill photos that are missing; never replace one.
           if (r.photo && !match.hasPhoto && !wantsPhoto.has(match.id)) {
             wantsPhoto.add(match.id);
-            photos.push({ path: r.photo, kind, id: match.id });
+            photos.push({ path: r.photo, kind: "group", id: match.id });
           }
         }
         return { ids, added: created.length };
       };
 
-      const persons = await resolveNamed("person");
-      const groups = await resolveNamed("group");
+      // Persons: file id → database id, by name and groups. Each file person
+      // takes a match of its own, so two Davids in the file never become one.
+      const resolvePersons = async () => {
+        const existing = await tx.person.findMany({
+          where: { userId },
+          select: {
+            id: true,
+            name: true,
+            photoUrl: true,
+            groups: { select: { group: { select: { name: true } } } },
+          },
+          orderBy: { id: "asc" },
+        });
+        const waiting = new Map<string, { id: number; hasPhoto: boolean }[]>();
+        for (const p of existing) {
+          const key = personMatchKey(p.name, p.groups.map((g) => g.group.name));
+          const list = waiting.get(key) ?? [];
+          list.push({ id: p.id, hasPhoto: !!p.photoUrl });
+          waiting.set(key, list);
+        }
+
+        const groupsOf = fileGroupNames(data);
+        const ids = new Map<number, number>();
+        const fresh: (typeof data.persons)[number][] = [];
+        for (const r of data.persons) {
+          const match = waiting.get(personMatchKey(r.name, groupsOf.get(r.id) ?? []))?.shift();
+          if (!match) {
+            fresh.push(r);
+            continue;
+          }
+          ids.set(r.id, match.id);
+          // Only fill photos that are missing; never replace one.
+          if (r.photo && !match.hasPhoto)
+            photos.push({ path: r.photo, kind: "person", id: match.id });
+        }
+
+        // Ids are reserved up front: names can repeat, so the new rows
+        // couldn't be told apart afterwards by name.
+        const reserved = fresh.length
+          ? await tx.$queryRaw<{ id: number }[]>`
+              SELECT nextval(pg_get_serial_sequence('"Person"', 'id'))::int AS id
+              FROM generate_series(1, ${fresh.length}::int)
+            `
+          : [];
+        await tx.person.createMany({
+          data: fresh.map((r, i) => ({
+            id: reserved[i].id,
+            userId,
+            name: r.name,
+            createdAt: new Date(r.createdAt),
+          })),
+        });
+        fresh.forEach((r, i) => {
+          ids.set(r.id, reserved[i].id);
+          if (r.photo) photos.push({ path: r.photo, kind: "person", id: reserved[i].id });
+        });
+        return { ids, added: fresh.length };
+      };
+
+      const persons = await resolvePersons();
+      const groups = await resolveGroups();
       const personId = (id: number) => persons.ids.get(id)!;
 
       await tx.personGroup.createMany({

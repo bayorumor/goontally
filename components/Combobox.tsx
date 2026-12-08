@@ -27,6 +27,8 @@ interface Props<T extends ComboboxItem> {
   createNoun?: string;
   // Names that count as "already exists"; defaults to every option.
   knownNames?: string[];
+  // A second line under an option's name, e.g. a person's groups.
+  subtitle?: (item: T) => string;
   // Extra line under the options, e.g. why an exact match isn't selectable.
   notice?: (query: string) => ReactNode;
   emptyMessage?: (query: string) => string;
@@ -41,6 +43,7 @@ export default function Combobox<T extends ComboboxItem>({
   onCreate,
   createNoun = "item",
   knownNames,
+  subtitle,
   notice,
   emptyMessage = (q) => (q ? "No match found" : "Nothing here yet"),
   showValueThumb = false,
@@ -147,7 +150,14 @@ export default function Combobox<T extends ComboboxItem>({
                   }}
                 >
                   <Avatar src={item.photoUrl} name={item.name} size={26} />
-                  <span className="truncate">{item.name}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate">{item.name}</span>
+                    {subtitle && (
+                      <span className="block truncate text-[12px] text-muted">
+                        {subtitle(item)}
+                      </span>
+                    )}
+                  </span>
                 </div>
               ))}
             </div>

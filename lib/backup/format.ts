@@ -143,6 +143,28 @@ export interface ImportResult {
   photos: { path: string; kind: "person" | "group"; id: number }[];
 }
 
+// Merging: a person in the file is the same as one already there when the
+// name and the names of their groups all match, ignoring case. Persons can
+// share a name, so the name alone isn't enough: David in one group and David
+// in another stay two persons. Groups are matched by name alone, as their
+// names are unique.
+export const personMatchKey = (name: string, groupNames: string[]) =>
+  [name.toLowerCase(), ...groupNames.map((g) => g.toLowerCase()).sort()].join(
+    "\u0000",
+  );
+
+// The names of each file person's groups, by file id.
+export function fileGroupNames(data: BackupData) {
+  const groupName = new Map(data.groups.map((g) => [g.id, g.name]));
+  const names = new Map<number, string[]>();
+  for (const m of data.memberships) {
+    const list = names.get(m.personId) ?? [];
+    list.push(groupName.get(m.groupId)!);
+    names.set(m.personId, list);
+  }
+  return names;
+}
+
 // Photo paths the data refers to, without repeats.
 export const photoPaths = (data: BackupData) => [
   ...new Set(

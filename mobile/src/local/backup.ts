@@ -1,4 +1,10 @@
-import type { BackupData, ImportMode, ImportResult } from "@/lib/backup/format";
+import {
+  fileGroupNames,
+  personMatchKey,
+  type BackupData,
+  type ImportMode,
+  type ImportResult,
+} from "@/lib/backup/format";
 import { db, type Tx } from "./db";
 import { deletePhoto, photoSrc } from "./photos";
 
@@ -106,9 +112,10 @@ export async function exportRows(): Promise<BackupData> {
 }
 
 // Writes a backup's rows in one transaction, with the web app's rules:
-// persons and groups match by name ignoring case, an entry counts as the
-// same when it has the same time and persons, and "replace" empties the
-// phone first. Missing photos are filled, existing ones never replaced.
+// groups match by name and persons by name and groups (personMatchKey), all
+// ignoring case; an entry counts as the same when it has the same time and
+// persons, and "replace" empties the phone first. Missing photos are filled,
+// existing ones never replaced.
 export async function importRows(
   data: BackupData,
   mode: ImportMode,
@@ -140,32 +147,51 @@ export async function importRows(
       return row!.id;
     };
 
-    // File id → phone id, creating what's missing.
+    // The names of each phone person's groups, for matching persons.
+    const phoneGroupNames = new Map<number, string[]>();
+    for (const m of await tx.all<{ personId: number; name: string }>(
+      "SELECT m.personId, g.name FROM memberships m JOIN groups g ON g.id = m.groupId",
+    )) {
+      const list = phoneGroupNames.get(m.personId) ?? [];
+      list.push(m.name);
+      phoneGroupNames.set(m.personId, list);
+    }
+    const fileGroups = fileGroupNames(data);
+
+    // File id → phone id, creating what's missing. Each file person takes a
+    // match of its own, so two Davids in the file never become one; file
+    // groups with the same name do share one.
     const resolveNamed = async (kind: "person" | "group") => {
       const table = kind === "person" ? "persons" : "groups";
       const rows = kind === "person" ? data.persons : data.groups;
+      const keyOf = (name: string, groups: string[] | undefined) =>
+        kind === "person"
+          ? personMatchKey(name, groups ?? [])
+          : name.toLowerCase();
       const existing = await tx.all<{
         id: number;
         name: string;
         photo: string | null;
-      }>(`SELECT id, name, photo FROM ${table}`);
-      const byName = new Map(
-        existing.map((r) => [
-          r.name.toLowerCase(),
-          { id: r.id, hasPhoto: !!r.photo },
-        ]),
-      );
+      }>(`SELECT id, name, photo FROM ${table} ORDER BY id`);
+      const waiting = new Map<string, { id: number; hasPhoto: boolean }[]>();
+      for (const r of existing) {
+        const key = keyOf(r.name, phoneGroupNames.get(r.id));
+        const list = waiting.get(key) ?? [];
+        list.push({ id: r.id, hasPhoto: !!r.photo });
+        waiting.set(key, list);
+      }
 
       let id = await nextId(table);
       const fresh: unknown[][] = [];
       const ids = new Map<number, number>();
       const wantsPhoto = new Set<number>();
       for (const r of rows) {
-        const key = r.name.toLowerCase();
-        let match = byName.get(key);
+        const key = keyOf(r.name, fileGroups.get(r.id));
+        const list = waiting.get(key) ?? [];
+        let match = kind === "person" ? list.shift() : list[0];
         if (!match) {
           match = { id: id++, hasPhoto: false };
-          byName.set(key, match);
+          if (kind === "group") waiting.set(key, [match]);
           fresh.push([match.id, r.name, iso(r.createdAt), iso(r.createdAt)]);
         }
         ids.set(r.id, match.id);

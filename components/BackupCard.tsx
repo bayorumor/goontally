@@ -421,7 +421,7 @@ function Summary({
         </div>
         <p className="mt-2 text-[13px] text-subtle">
           {mode === "merge"
-            ? "Adds what's missing. Persons and groups with the same name count as the same, and entries already here are skipped."
+            ? "Adds what's missing. Groups with the same name count as the same, persons when their name and groups match, and entries already here are skipped."
             : "Deletes everything here first, then imports the backup. Use this for a fresh start."}
         </p>
       </div>

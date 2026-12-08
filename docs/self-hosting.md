@@ -282,9 +282,10 @@ mediums, notes and custom options.
 
 **Import backup** opens a `.gtbak` file, shows what's inside, then either:
 
-- **Merge:** adds what's missing. Persons and groups with the same name
-  (ignoring case) count as the same; entries with the same time and persons
-  are skipped. Existing images are never replaced.
+- **Merge:** adds what's missing. Groups with the same name count as the
+  same; persons count as the same when both their name and their groups
+  match (all ignoring case). Entries with the same time and persons are
+  skipped. Existing images are never replaced.
 - **Replace everything:** deletes everything in your account first, then
   imports the backup.
 

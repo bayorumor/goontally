@@ -44,7 +44,8 @@ model Person {
   groups    PersonGroup[]
   entries   EntryPerson[]
 
-  @@unique([userId, name])
+  // Not unique: two persons can share a name (their groups tell them apart).
+  @@index([userId, name])
 }
 
 model Group {

@@ -129,10 +129,11 @@ async function resolveRows(
   photos: Map<string, File>,
   uploads: PhotoUpload[],
 ) {
-  // New names are matched case-insensitively against existing rows and
-  // against each other, so the same name always resolves to one row.
+  // A new group name is matched case-insensitively against existing groups
+  // and the other rows, so it always resolves to one group. A new person
+  // name is always a new person: persons can share a name, and picking an
+  // existing one sends its id instead.
   const groupByName = new Map<string, number>();
-  const personByName = new Map<string, number>();
 
   const resolveGroup = async (groupName: string, photoKey?: string) => {
     const key = groupName.toLowerCase();
@@ -151,25 +152,13 @@ async function resolveRows(
     return groupId;
   };
 
-  const resolvePerson = async (personName: string, photoKey?: string) => {
-    const key = personName.toLowerCase();
-    const known = personByName.get(key);
-    if (known) return known;
-    const existing = await tx.person.findFirst({
-      where: { userId, name: nameEquals(personName) },
-      select: { id: true },
+  const createPerson = async (personName: string, photoKey?: string) => {
+    const { id } = await tx.person.create({
+      data: { name: personName, userId },
     });
-    const personId =
-      existing?.id ??
-      (await tx.person.create({ data: { name: personName, userId } })).id;
-    if (!existing && photoKey)
-      uploads.push({
-        kind: "person",
-        id: personId,
-        file: photos.get(photoKey)!,
-      });
-    personByName.set(key, personId);
-    return personId;
+    if (photoKey)
+      uploads.push({ kind: "person", id, file: photos.get(photoKey)! });
+    return id;
   };
 
   const links: { personId: number; groupId: number }[] = [];
@@ -182,7 +171,7 @@ async function resolveRows(
       ? await resolveGroup(row.newGroupName, row.groupPhotoKey)
       : row.groupId;
     const personId = row.newPersonName
-      ? await resolvePerson(row.newPersonName, row.personPhotoKey)
+      ? await createPerson(row.newPersonName, row.personPhotoKey)
       : row.personId!;
 
     rowPersonIds.push(personId);

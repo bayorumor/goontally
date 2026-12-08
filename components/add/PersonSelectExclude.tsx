@@ -38,16 +38,19 @@ export default function PersonSelectExclude({
       onChange={onChange}
       onCreate={onNewPerson}
       createNoun="person"
-      // Matching against everyone means an existing name is never offered
-      // as a new person, even when that person is hidden.
-      knownNames={allPersons.map((p) => p.name)}
+      // Persons can share a name, so a taken name can always be added as
+      // someone new; the notice says so.
+      knownNames={[]}
+      subtitle={(p) =>
+        p.groups.length ? p.groups.map((g) => g.name).join(", ") : "Ungrouped"
+      }
       notice={(q) => {
         const match = allPersons.find((p) => p.name.toLowerCase() === q);
         if (!match) return null;
         if (inGroup(match))
-          return `${match.name} is already in this group`;
+          return `${match.name} is already in this group; adding the name makes another person`;
         if (!allowExisting)
-          return `${match.name} is already in your library`;
+          return `There's already a ${match.name} in your library; adding the name makes another person`;
         return null;
       }}
       emptyMessage={(q) => {

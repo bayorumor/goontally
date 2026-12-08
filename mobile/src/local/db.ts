@@ -95,6 +95,28 @@ const MIGRATIONS = [
   `
   ALTER TABLE customOptions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
   `,
+  // 4: persons can share a name. SQLite can't drop a column's UNIQUE, so the
+  // table is rebuilt; its id counter carries over, so deleted ids stay used.
+  `
+  CREATE TABLE persons_new (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name      TEXT NOT NULL COLLATE NOCASE,
+    photo     TEXT,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
+  INSERT INTO persons_new (id, name, photo, createdAt, updatedAt)
+    SELECT id, name, photo, createdAt, updatedAt FROM persons;
+  CREATE TEMP TABLE persons_seq AS
+    SELECT seq FROM sqlite_sequence WHERE name = 'persons';
+  DROP TABLE persons;
+  ALTER TABLE persons_new RENAME TO persons;
+  UPDATE sqlite_sequence
+    SET seq = MAX(seq, COALESCE((SELECT seq FROM temp.persons_seq), 0))
+    WHERE name = 'persons';
+  DROP TABLE temp.persons_seq;
+  CREATE INDEX persons_name ON persons(name);
+  `,
 ];
 
 let driver: Driver | null = null;
@@ -151,14 +173,20 @@ export async function openDb() {
       : null;
   if (!driver) throw new Error("No database on this platform");
 
-  await driver.exec("PRAGMA foreign_keys = ON;");
   const [{ user_version: version }] = await driver.all<{
     user_version: number;
   }>("PRAGMA user_version");
+  // Foreign keys are off while migrating, as SQLite advises: rebuilding a
+  // table would otherwise cascade into the rows that point at it. They're
+  // checked before each step is saved.
+  await driver.exec("PRAGMA foreign_keys = OFF;");
   for (let v = version; v < MIGRATIONS.length; v++) {
     await driver.begin();
     try {
       await driver.exec(MIGRATIONS[v]);
+      const broken = await driver.all("PRAGMA foreign_key_check");
+      if (broken.length)
+        throw new Error(`Migration ${v + 1} left ${broken.length} broken links`);
       await driver.exec(`PRAGMA user_version = ${v + 1};`);
       await driver.commit();
     } catch (err) {
@@ -166,6 +194,7 @@ export async function openDb() {
       throw err;
     }
   }
+  await driver.exec("PRAGMA foreign_keys = ON;");
 }
 
 async function openNative(): Promise<Driver> {

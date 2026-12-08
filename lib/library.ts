@@ -14,15 +14,13 @@ import {
   validateImage,
 } from "./cloudinary";
 
-// Persons and groups share their naming rules and their rename/photo/delete
-// handlers, so the routes for both stay thin.
+// Persons and groups share their rename/photo/delete handlers, so the routes
+// for both stay thin. Group names are unique (ignoring case); persons can
+// share a name, as their groups tell them apart.
 
 type Kind = "person" | "group";
 
-const LABEL: Record<Kind, (name: string) => string> = {
-  person: (name) => `"${name}" already exists`,
-  group: (name) => `Group "${name}" already exists`,
-};
+const groupExists = (name: string) => `Group "${name}" already exists`;
 const NOT_FOUND: Record<Kind, string> = {
   person: "Person not found",
   group: "Group not found",
@@ -72,11 +70,13 @@ export async function updateNamed(
     const parsed = nameField.safeParse(rawName);
     if (!parsed.success)
       return jsonError(`Names can be up to ${NAME_MAX} characters`, 400);
-    const clash = await model(kind).findFirst({
-      where: { userId, name: nameEquals(parsed.data), id: { not: id } },
-      select: { id: true, name: true, photoUrl: true },
-    });
-    if (clash) return jsonError(LABEL[kind](clash.name), 409);
+    if (kind === "group") {
+      const clash = await model(kind).findFirst({
+        where: { userId, name: nameEquals(parsed.data), id: { not: id } },
+        select: { id: true, name: true, photoUrl: true },
+      });
+      if (clash) return jsonError(groupExists(clash.name), 409);
+    }
     updates.name = parsed.data;
   }
 
@@ -96,7 +96,7 @@ export async function updateNamed(
     // The new photo isn't used after all.
     if (updates.photoUrl) await deleteImage(updates.photoUrl);
     if (isUniqueViolation(err))
-      return jsonError(LABEL[kind](updates.name ?? row.name), 409);
+      return jsonError(groupExists(updates.name ?? row.name), 409);
     throw err;
   }
   // A new photo has a new name, so the old file is now unused.
@@ -115,7 +115,8 @@ export async function deleteGroup(userId: number, id: number) {
 }
 
 // POST /api/persons: adds persons to the library, optionally into a group,
-// in one transaction. Existing persons can only be added to a group.
+// in one transaction. Existing persons can only be added to a group. A new
+// name is always a new person, even if someone has that name already.
 // Thrown inside the transaction so it rolls back, carrying the reply.
 class Rejected extends Error {
   constructor(readonly response: NextResponse) {
@@ -143,16 +144,6 @@ export async function addToLibrary(userId: number, req: NextRequest) {
   ]);
   if (typeof photos === "string") return jsonError(photos, 400);
 
-  // Each new name only once, compared the way the database does.
-  const newNames = persons.flatMap((r) =>
-    r.newPersonName ? [r.newPersonName] : [],
-  );
-  const seen = new Set<string>();
-  for (const n of newNames) {
-    if (seen.has(n.toLowerCase())) return jsonError(LABEL.person(n), 409);
-    seen.add(n.toLowerCase());
-  }
-
   const uploads: PhotoUpload[] = [];
   let savedGroupId: number | null;
   try {
@@ -167,7 +158,7 @@ export async function addToLibrary(userId: number, req: NextRequest) {
           select: { name: true },
         });
         if (clash)
-          throw new Rejected(jsonError(LABEL.group(clash.name), 409));
+          throw new Rejected(jsonError(groupExists(clash.name), 409));
         groupId = (
           await tx.group.create({ data: { name: group.newGroupName, userId } })
         ).id;
@@ -183,13 +174,6 @@ export async function addToLibrary(userId: number, req: NextRequest) {
       });
       if (owned !== new Set(existingIds).size)
         throw new Rejected(jsonError(NOT_FOUND.person, 404));
-
-      const clash = await tx.person.findFirst({
-        where: { userId, OR: newNames.map((n) => ({ name: nameEquals(n) })) },
-        select: { name: true },
-      });
-      if (newNames.length && clash)
-        throw new Rejected(jsonError(LABEL.person(clash.name), 409));
 
       const memberIds = [...existingIds];
       for (const row of persons) {

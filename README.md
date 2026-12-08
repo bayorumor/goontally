@@ -149,9 +149,10 @@ the last one is old enough.
 
 **Import backup** opens a `.gtbak` file, shows what's inside, then either:
 
-- **Merge:** adds what's missing. Persons and groups with the same name
-  (ignoring case) count as the same; entries with the same time and persons
-  are skipped. Existing images are never replaced.
+- **Merge:** adds what's missing. Groups with the same name count as the
+  same; persons count as the same when both their name and their groups
+  match (all ignoring case). Entries with the same time and persons are
+  skipped. Existing images are never replaced.
 - **Replace everything:** deletes everything in the app first, then imports
   the backup.
 
@@ -195,8 +196,10 @@ round.
 
 **Names**
 
-- Person and group names are unique, ignoring case: "Alex" and "alex" are
-  the same person.
+- Persons can share a name: "David" in one group and "David" in another
+  are two persons. The pickers show each one's groups to tell them apart.
+- Group names are unique, ignoring case: "Alex" and "alex" are the same
+  group.
 - Names are shown exactly as typed.
 - Names are up to 100 characters.
 

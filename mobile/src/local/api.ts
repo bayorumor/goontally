@@ -48,10 +48,7 @@ const now = () => new Date().toISOString();
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const TABLE: Record<PhotoKind, string> = { person: "persons", group: "groups" };
-const LABEL: Record<PhotoKind, (name: string) => string> = {
-  person: (name) => `"${name}" already exists`,
-  group: (name) => `Group "${name}" already exists`,
-};
+const groupExists = (name: string) => `Group "${name}" already exists`;
 const NOT_FOUND: Record<PhotoKind, string> = {
   person: "Person not found",
   group: "Group not found",
@@ -59,17 +56,11 @@ const NOT_FOUND: Record<PhotoKind, string> = {
 
 type NamedRow = { id: number; name: string; photo: string | null };
 
-// Case-insensitive lookup by name. Done in JavaScript because SQLite's
-// NOCASE only folds ASCII letters.
-async function findByName(
-  tx: Tx,
-  kind: PhotoKind,
-  name: string,
-  exceptId?: number,
-) {
-  const rows = await tx.all<NamedRow>(
-    `SELECT id, name, photo FROM ${TABLE[kind]}`,
-  );
+// A group by name, ignoring case; group names are unique, while persons
+// can share one. Done in JavaScript because SQLite's NOCASE only folds ASCII
+// letters.
+async function findGroupByName(tx: Tx, name: string, exceptId?: number) {
+  const rows = await tx.all<NamedRow>("SELECT id, name, photo FROM groups");
   return rows.find((r) => r.id !== exceptId && sameName(r.name, name));
 }
 
@@ -115,6 +106,7 @@ async function readForm(req: Request) {
 }
 
 // POST /api/persons: adds persons to the library, optionally into a group.
+// A new name is always a new person, even if someone has that name already.
 const addPersons: Handler = async (req) => {
   const body = await readForm(req);
   if (!body) return jsonError("Invalid request body", 400);
@@ -129,15 +121,6 @@ const addPersons: Handler = async (req) => {
   ]);
   if (typeof photos === "string") return jsonError(photos, 400);
 
-  const newNames = persons.flatMap((r) =>
-    r.newPersonName ? [r.newPersonName] : [],
-  );
-  const seen = new Set<string>();
-  for (const n of newNames) {
-    if (seen.has(n.toLowerCase())) return jsonError(LABEL.person(n), 409);
-    seen.add(n.toLowerCase());
-  }
-
   const uploads: PhotoUpload[] = [];
   let groupId: number | null;
   try {
@@ -149,8 +132,8 @@ const addPersons: Handler = async (req) => {
         ]);
         if (!owned) throw new Rejected(jsonError(NOT_FOUND.group, 404));
       } else if (group?.newGroupName) {
-        const clash = await findByName(tx, "group", group.newGroupName);
-        if (clash) throw new Rejected(jsonError(LABEL.group(clash.name), 409));
+        const clash = await findGroupByName(tx, group.newGroupName);
+        if (clash) throw new Rejected(jsonError(groupExists(clash.name), 409));
         groupId = await insertNamed(tx, "group", group.newGroupName);
         const file = group.groupPhotoKey && photos.get(group.groupPhotoKey);
         if (file) uploads.push({ kind: "group", id: groupId, file });
@@ -162,10 +145,6 @@ const addPersons: Handler = async (req) => {
       for (const id of existingIds) {
         const owned = await tx.get("SELECT id FROM persons WHERE id = ?", [id]);
         if (!owned) throw new Rejected(jsonError(NOT_FOUND.person, 404));
-      }
-      for (const n of newNames) {
-        const clash = await findByName(tx, "person", n);
-        if (clash) throw new Rejected(jsonError(LABEL.person(clash.name), 409));
       }
 
       const memberIds = [...existingIds];
@@ -230,10 +209,12 @@ const updateNamed =
       const parsed = nameField.safeParse(rawName);
       if (!parsed.success)
         return jsonError(`Names can be up to ${NAME_MAX} characters`, 400);
-      const clash = await db.transaction((tx) =>
-        findByName(tx, kind, parsed.data, id),
-      );
-      if (clash) return jsonError(LABEL[kind](clash.name), 409);
+      if (kind === "group") {
+        const clash = await db.transaction((tx) =>
+          findGroupByName(tx, parsed.data, id),
+        );
+        if (clash) return jsonError(groupExists(clash.name), 409);
+      }
       name = parsed.data;
     }
 
@@ -401,22 +382,26 @@ const saveEntry =
         )
           return null;
 
-        // New names are matched ignoring case against existing rows and
-        // against each other, so the same name always resolves to one row.
-        const known = new Map<string, number>();
-        const resolve = async (
-          kind: PhotoKind,
-          name: string,
-          photoKey?: string,
-        ) => {
-          const key = `${kind}:${name.toLowerCase()}`;
-          const seen = known.get(key);
+        // A new group name is matched ignoring case against existing groups
+        // and the other rows, so it always resolves to one group. A new
+        // person name is always a new person, as on the web
+        // (lib/entryInput.ts).
+        const groupIds = new Map<string, number>();
+        const resolveGroup = async (name: string, photoKey?: string) => {
+          const key = name.toLowerCase();
+          const seen = groupIds.get(key);
           if (seen) return seen;
-          const existing = await findByName(tx, kind, name);
-          const id = existing?.id ?? (await insertNamed(tx, kind, name));
+          const existing = await findGroupByName(tx, name);
+          const id = existing?.id ?? (await insertNamed(tx, "group", name));
           if (!existing && photoKey)
-            uploads.push({ kind, id, file: photos.get(photoKey)! });
-          known.set(key, id);
+            uploads.push({ kind: "group", id, file: photos.get(photoKey)! });
+          groupIds.set(key, id);
+          return id;
+        };
+        const createPerson = async (name: string, photoKey?: string) => {
+          const id = await insertNamed(tx, "person", name);
+          if (photoKey)
+            uploads.push({ kind: "person", id, file: photos.get(photoKey)! });
           return id;
         };
 
@@ -425,10 +410,10 @@ const saveEntry =
         const rowPersonIds: number[] = [];
         for (const row of body.persons) {
           const groupId = row.newGroupName
-            ? await resolve("group", row.newGroupName, row.groupPhotoKey)
+            ? await resolveGroup(row.newGroupName, row.groupPhotoKey)
             : row.groupId;
           const personId = row.newPersonName
-            ? await resolve("person", row.newPersonName, row.personPhotoKey)
+            ? await createPerson(row.newPersonName, row.personPhotoKey)
             : row.personId!;
           rowPersonIds.push(personId);
           if (!entryPersonIds.includes(personId)) entryPersonIds.push(personId);

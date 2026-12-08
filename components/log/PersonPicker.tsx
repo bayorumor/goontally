@@ -44,9 +44,10 @@ export default function PersonPicker({
   const matches = persons
     .filter((p) => !pickedIds.has(p.id) && p.name.toLowerCase().includes(q))
     .slice(0, SUGGESTIONS);
-  const exists =
-    persons.some((p) => p.name.toLowerCase() === q) ||
-    picked.some((p) => p.newName.toLowerCase() === q);
+  // Persons can share a name, so a name that's taken can still be added as
+  // someone new; only the same new name twice in one log is refused.
+  const pickedAsNew = picked.some((p) => p.newName.toLowerCase() === q);
+  const nameTaken = persons.some((p) => p.name.toLowerCase() === q);
 
   const pickExisting = (person: Person) => {
     onPick({ key: `p${person.id}`, person, newName: "" });
@@ -106,7 +107,7 @@ export default function PersonPicker({
             if (e.key !== "Enter") return;
             e.preventDefault();
             if (matches[0]) pickExisting(matches[0]);
-            else if (q && !exists) pickNew();
+            else if (q && !pickedAsNew) pickNew();
           }}
           autoComplete="off"
         />
@@ -143,20 +144,22 @@ export default function PersonPicker({
                 : "Type a name to add your first person."}
             </p>
           )}
-          {!matches.length && q && exists && (
+          {!matches.length && q && (pickedAsNew || nameTaken) && (
             <p className="px-3 py-3 text-[14px] text-muted">Already picked.</p>
           )}
         </div>
       )}
 
       {/* Kept apart from the matches so it isn't tapped by accident. */}
-      {q && !exists && (
+      {q && !pickedAsNew && (
         <button
           type="button"
           onClick={pickNew}
           className="flex items-center gap-2 self-start rounded-md px-1 text-[14px] font-medium text-primary-text hover:underline"
         >
-          <Plus size={16} /> Add &ldquo;{query.trim()}&rdquo; as a new person
+          <Plus size={16} />
+          {nameTaken ? "Add another" : "Add"} &ldquo;{query.trim()}&rdquo; as a
+          new person
         </button>
       )}
     </div>
